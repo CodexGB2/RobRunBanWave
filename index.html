@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ROB RUN Ban Watch</title>
+<style>
+:root{
+  --page:#f4f4f1; --card:#fcfcfb; --ink:#14140f; --ink2:#55544e; --muted:#85847c;
+  --grid:#e4e3de; --line:#d8d7d1; --series:#2a78d6; --good:#0ca30c; --warn:#fab219; --crit:#d03b3b;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --page:#101010; --card:#1a1a19; --ink:#f4f4f1; --ink2:#c3c2b7; --muted:#8f8e85;
+    --grid:#2c2c2a; --line:#383835; --series:#3987e5;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:940px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:22px;margin:0}
+h2{font-size:15px;margin:0 0 10px}
+p{margin:0}
+.sub{color:var(--muted);font-size:13px;margin:2px 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+.verdict{border-left:6px solid var(--muted)}
+.verdict.good{border-left-color:var(--good)}
+.verdict.warn{border-left-color:var(--warn)}
+.verdict.crit{border-left-color:var(--crit)}
+.verdict strong{display:block;font-size:24px;line-height:1.25;margin-bottom:6px}
+.verdict p{color:var(--ink2)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:14px;margin-bottom:14px}
+.tiles .card{margin:0}
+.label{font-size:13px;color:var(--ink2)}
+.value{font-size:30px;font-weight:600;line-height:1.3}
+.note{font-size:13px;color:var(--muted)}
+.bar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+.bar h2{margin:0}
+button{font:inherit;font-size:13px;background:transparent;color:var(--ink2);border:1px solid var(--line);border-radius:6px;padding:3px 10px;cursor:pointer}
+button[aria-pressed="true"]{background:var(--ink);border-color:var(--ink);color:var(--card)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--ink2);margin:10px 0 4px}
+.key{display:inline-block;width:18px;border-top:2px solid var(--series);vertical-align:middle;margin-right:6px}
+.key.usual{border-top:2px dashed var(--muted)}
+.key.ban{width:0;height:12px;border-top:0;border-left:2px solid var(--crit)}
+#chart{position:relative;touch-action:pan-y}
+#chart svg{display:block;width:100%;overflow:visible}
+#chart text{fill:var(--muted);font-size:11px}
+#tip{position:absolute;top:4px;pointer-events:none;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 9px;font-size:12px;white-space:pre;display:none;box-shadow:0 3px 12px #0003}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:7px 10px 7px 0;border-bottom:1px solid var(--grid);vertical-align:top}
+th{color:var(--muted);font-weight:500}
+td.num,th.num{text-align:right}
+a{color:var(--series)}
+</style>
+</head>
+<body>
+<main>
+  <h1>ROB RUN Ban Watch</h1>
+  <p class="sub" id="updated">Loading…</p>
+
+  <section class="card verdict" id="verdict"><strong>Loading…</strong><p></p></section>
+
+  <div class="tiles" id="tiles"></div>
+
+  <section class="card">
+    <div class="bar">
+      <h2>Players on Steam</h2>
+      <div id="ranges">
+        <button data-days="2" aria-pressed="true">48 hours</button>
+        <button data-days="7" aria-pressed="false">7 days</button>
+        <button data-days="999" aria-pressed="false">All</button>
+      </div>
+    </div>
+    <div class="legend">
+      <span><i class="key"></i>Players</span>
+      <span><i class="key usual"></i>Usual for that time</span>
+      <span><i class="key ban"></i>Ban announcement</span>
+    </div>
+    <div id="chart"><div id="tip"></div></div>
+  </section>
+
+  <section class="card">
+    <h2>Ban and anti-cheat announcements</h2>
+    <div class="scroll"><table id="posts"></table></div>
+  </section>
+
+  <section class="card">
+    <h2>Day by day (UTC)</h2>
+    <div class="scroll"><table id="days"></table></div>
+  </section>
+
+  <section class="card note">
+    <p><b>How to read this.</b> Only an announcement from Kefir confirms a ban wave. A player drop is a hint: updates, outages, weekdays and people losing interest cause drops too, and a banned cheater can make a new free account. Player counts cannot tell you how many accounts were banned.</p>
+    <p style="margin-top:8px">New Steam announcements are picked up automatically using simple word matching, so open the post to check it. Discord and X posts have to be added by hand in tracker.py. "Usual" is the middle value at the same time of day over the previous 7 days, and needs at least 3 days of data.</p>
+  </section>
+</main>
+
+<script>
+"use strict";
+const DAY = 86400, HOUR = 3600;
+const DROP = 0.12;          // flag when players are this far under usual
+const CRASH = 0.35;         // a fall this large within 75 minutes looks like an outage
+const FRESH_POST = 3 * DAY; // how long an announced wave stays in the headline
+
+const $ = id => document.getElementById(id);
+const fmt = n => Math.round(n).toLocaleString("en-GB");
+const when = t => new Date(t * 1000).toLocaleString("en-GB", {day:"numeric", month:"short", hour:"2-digit", minute:"2-digit"});
+const date = t => new Date(t * 1000).toLocaleDateString("en-GB", {day:"numeric", month:"short"});
+const median = a => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m-1] + s[m]) / 2; };
+const ago = s => s < HOUR ? Math.max(1, Math.round(s/60)) + " min ago" : s < 1.5*HOUR ? "1 hour ago" : s < 2*DAY ? Math.round(s/HOUR) + " hours ago" : Math.floor(s/DAY) + " days ago";
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+/* Marks samples that belong to a sudden crash, until the count recovers. */
+function markCrashes(samples) {
+  let before = null, start = 0, j = 0;
+  return samples.map(([t, n], i) => {
+    while (samples[j][0] < t - 75*60) j++;
+    let high = 0;
+    for (let k = j; k < i; k++) high = Math.max(high, samples[k][1]);
+    if (before !== null && (n >= before * 0.8 || t - start > 8*HOUR)) before = null;
+    if (before === null && high && n <= high * (1 - CRASH)) { before = high; start = t; }
+    return { t, n, crash: before !== null };
+  });
+}
+
+function addUsual(points) {
+  let lo = 0;
+  for (const p of points) {
+    while (points[lo].t < p.t - 7*DAY - 2700) lo++;
+    const perDay = new Map();
+    for (let i = lo; i < points.length && points[i].t < p.t - DAY + 2700; i++) {
+      const q = points[i];
+      if (q.crash) continue;
+      const back = Math.round((p.t - q.t) / DAY);
+      if (back < 1 || back > 7 || Math.abs(p.t - q.t - back*DAY) > 2700) continue;
+      if (!perDay.has(back)) perDay.set(back, []);
+      perDay.get(back).push(q.n);
+    }
+    p.usual = perDay.size >= 3 ? median([...perDay.values()].map(median)) : null;
+  }
+}
+
+function analyse(points, posts, now) {
+  const last = points[points.length - 1];
+  const waves = posts.filter(p => p.wave && p.date <= now);
+  const wave = waves[waves.length - 1];
+  const recent = points.filter(p => p.t >= now - 8*HOUR);
+  const usable = recent.filter(p => !p.crash && p.usual);
+  const span = usable.length ? usable[usable.length-1].t - usable[0].t : 0;
+  const enough = usable.length >= 4 && span >= 3*HOUR;
+  const ratio = enough ? median(usable.map(p => p.n / p.usual)) : null;
+  const missing = enough ? median(usable.map(p => p.usual - p.n)) : null;
+  return { last, wave, waves, ratio, missing, enough,
+    crashed: recent.some(p => p.crash),
+    stale: !last || now - last.t > 3*HOUR };
+}
+
+/* Each figure Kefir quotes, compared with the highest one before it. */
+function withIncreases(posts) {
+  let top = null;
+  return posts.map(p => {
+    const out = { ...p, added: null, since: null };
+    if (p.total && (!top || p.total > top.total)) {
+      if (top) { out.added = p.total - top.total; out.since = top.date; }
+      top = p;
+    }
+    return out;
+  });
+}
+
+function showVerdict(a, now) {
+  let level, head, body;
+  const lastWave = a.wave ? `Last announced: ${date(a.wave.date)} (${ago(now - a.wave.date)}).` : "No ban announcement recorded.";
+  if (a.wave && now - a.wave.date <= FRESH_POST) {
+    level = "crit"; head = `Yes, bans were announced ${ago(now - a.wave.date)}`;
+    body = `"${a.wave.title}"` + (a.wave.total ? `, quoting ${fmt(a.wave.total)} accounts.` : ", with no number given.");
+  } else if (a.stale) {
+    level = ""; head = "Can't tell: player data is out of date";
+    body = `${lastWave} Check that the GitHub Action is still running.`;
+  } else if (a.crashed) {
+    level = "warn"; head = "Sudden crash: probably an outage or update";
+    body = `Players fell sharply within about an hour in the last 8 hours. That pattern does not show a ban wave on its own. ${lastWave}`;
+  } else if (!a.enough) {
+    level = ""; head = "No new announcement found. Still learning what's normal";
+    body = `The player-drop check needs at least 3 days of history. ${lastWave}`;
+  } else if (a.ratio <= 1 - DROP) {
+    level = "warn"; head = "Possible: players are unusually low";
+    body = `About ${Math.round((1 - a.ratio)*100)}% below usual for several hours, with no new announcement found. Check Kefir's Discord. ${lastWave}`;
+  } else {
+    level = "good"; head = "No sign of a new ban wave";
+    body = `No ban announcement found in the last 3 days, and players are not unusually low. ${lastWave}`;
+  }
+  const box = $("verdict");
+  box.className = "card verdict " + level;
+  box.replaceChildren(el("strong", head), el("p", body));
+}
+
+function tile(label, value, note) {
+  const c = el("div", undefined, "card");
+  c.append(el("div", label, "label"), el("div", value, "value"), el("div", note, "note"));
+  return c;
+}
+
+function showTiles(a, points, posts, now) {
+  const day = points.filter(p => p.t >= now - DAY);
+  const last = a.last;
+  let compare = "Waiting for data";
+  if (last) compare = last.usual
+    ? `${last.n >= last.usual ? "+" : "−"}${Math.abs(Math.round((last.n/last.usual - 1)*100))}% against usual · ${when(last.t)}`
+    : `Recorded ${when(last.t)}`;
+
+  const totals = withIncreases(posts).filter(p => p.total);
+  const total = totals.reduce((m, p) => !m || p.total > m.total ? p : m, null);
+  const jump = [...totals].reverse().find(p => p.added);
+  let rate = "";
+  if (jump) rate = `Every ban in that period, about ${fmt(Math.round(jump.added / Math.max(1, (jump.date - jump.since)/DAY) / 1000) * 1000)} a day. No single wave in it was bigger.`;
+
+  const dropped = a.enough && !a.crashed && !a.stale && a.ratio <= 1 - DROP;
+  $("tiles").replaceChildren(
+    tile("Players now", last ? fmt(last.n) : "–", compare),
+    tile("24-hour peak", day.length ? fmt(Math.max(...day.map(p => p.n))) : "–",
+         day.length ? `Low: ${fmt(Math.min(...day.map(p => p.n)))}` : "No data yet"),
+    tile("Latest official total", total ? fmt(total.total) + "+" : "–",
+         total ? `Accounts, all time, as of ${date(total.date)}` : "No figure recorded"),
+    tile(jump ? `Added ${date(jump.since)} to ${date(jump.date)}` : "Added between totals",
+         jump ? "~" + fmt(jump.added) : "–", rate || "Needs two official figures"),
+    tile("Missing players", dropped ? "~" + fmt(a.missing) : "–",
+         dropped ? "Online players under usual. A rough hint of size, not a ban count."
+                 : "Shown only during an unexplained drop. Not a ban count."));
+}
+
+function showTables(points, posts) {
+  const table = (id, heads, rows) => {
+    const hr = el("tr");
+    heads.forEach(([h, num]) => hr.append(el("th", h, num ? "num" : "")));
+    $(id).replaceChildren(hr, ...rows);
+  };
+  table("posts", [["Date"], ["Announcement"], ["Quoted", true], ["Increase", true]],
+    withIncreases(posts).reverse().map(p => {
+      const tr = el("tr"), title = el("td");
+      const text = (p.wave ? "Bans: " : "") + p.title;
+      if (/^https?:\/\//.test(p.url)) {
+        const link = el("a", text); link.href = p.url; link.target = "_blank"; link.rel = "noopener";
+        title.append(link);
+      } else title.textContent = text;
+      tr.append(el("td", date(p.date)), title, el("td", p.total ? fmt(p.total) : "–", "num"),
+                el("td", p.added ? "+" + fmt(p.added) : "–", "num"));
+      return tr;
+    }));
+
+  const days = new Map();
+  for (const p of points) {
+    const key = Math.floor(p.t / DAY);
+    if (!days.has(key)) days.set(key, []);
+    days.get(key).push(p);
+  }
+  const today = Math.floor(Date.now() / 1000 / DAY), first = Math.min(...days.keys());
+  table("days", [["Day"], ["Peak", true], ["Low", true], ["Peak vs day before", true], ["Notes"]],
+    [...days.keys()].sort((a, b) => b - a).map(key => {
+      const list = days.get(key), peak = Math.max(...list.map(p => p.n)), prev = days.get(key - 1);
+      const partial = k => k === today || k === first;
+      const change = prev && !partial(key) && !partial(key - 1) ? (peak / Math.max(...prev.map(p => p.n)) - 1) * 100 : null;
+      const notes = [];
+      if (partial(key) || list.length < 20) notes.push("partial data");
+      if (list.some(p => p.crash)) notes.push("sudden crash");
+      if (posts.some(p => p.wave && Math.floor(p.date / DAY) === key)) notes.push("ban announcement");
+      const tr = el("tr");
+      tr.append(el("td", date(key * DAY + DAY/2)), el("td", fmt(peak), "num"),
+        el("td", fmt(Math.min(...list.map(p => p.n))), "num"),
+        el("td", change === null ? "–" : (change >= 0 ? "+" : "−") + Math.abs(change).toFixed(1) + "%", "num"),
+        el("td", notes.join(", ")));
+      return tr;
+    }));
+}
+
+function drawChart(points, posts, days, now) {
+  const host = $("chart"), tip = $("tip");
+  host.querySelectorAll("svg,p").forEach(n => n.remove());
+  tip.style.display = "none";
+  const view = points.filter(p => p.t >= now - days*DAY);
+  if (view.length < 2) {
+    host.append(el("p", "The chart appears after the tracker has recorded a few readings.", "note"));
+    return;
+  }
+  const W = Math.max(280, host.clientWidth), H = 280, L = 46, R = 8, T = 8, B = 24;
+  const t0 = view[0].t, t1 = view[view.length-1].t;
+  const top = Math.max(...view.map(p => Math.max(p.n, p.usual || 0)));
+  const rough = top / 4, mag = Math.pow(10, Math.floor(Math.log10(rough || 1)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= rough) || 1;
+  const max = Math.ceil(top / step) * step;
+  const x = t => L + (t - t0) / (t1 - t0 || 1) * (W - L - R);
+  const y = n => T + (1 - n / max) * (H - T - B);
+
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Line chart of player count over time; figures are in the day by day table.");
+  const add = (tag, attrs, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const k in attrs) n.setAttribute(k, attrs[k]);
+    if (text !== undefined) n.textContent = text;
+    svg.append(n); return n;
+  };
+  for (let v = 0; v <= max + step/2; v += step) {
+    add("line", {x1:L, x2:W-R, y1:y(v), y2:y(v), style:"stroke:var(--grid)"});
+    add("text", {x:L-7, y:y(v)+4, "text-anchor":"end"}, v >= 1000 ? (+(v/1000).toFixed(1)) + "k" : v);
+  }
+  const ticks = Math.max(2, Math.floor(W / 150));
+  for (let i = 0; i <= ticks; i++) {
+    const t = t0 + (t1 - t0) * i / ticks;
+    add("text", {x:x(t), y:H-5, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle"},
+      days <= 2 ? when(t) : date(t));
+  }
+  const path = key => {
+    let d = "", prev = null;
+    for (const p of view) {
+      if (p[key] === null) { prev = null; continue; }
+      d += (prev && p.t - prev.t <= 3*HOUR ? "L" : "M") + x(p.t).toFixed(1) + " " + y(p[key]).toFixed(1);
+      prev = p;
+    }
+    return d;
+  };
+  for (const p of posts) if (p.wave && p.date >= t0 && p.date <= t1)
+    add("line", {x1:x(p.date), x2:x(p.date), y1:T, y2:H-B, style:"stroke:var(--crit);stroke-width:2"});
+  add("path", {d:path("usual"), style:"fill:none;stroke:var(--muted);stroke-width:2;stroke-dasharray:5 4"});
+  add("path", {d:path("n"), style:"fill:none;stroke:var(--series);stroke-width:2;stroke-linejoin:round"});
+  const cross = add("line", {y1:T, y2:H-B, style:"stroke:var(--ink2);display:none"});
+  const dot = add("circle", {r:4, style:"fill:var(--series);stroke:var(--card);stroke-width:2;display:none"});
+
+  const move = e => {
+    const box = svg.getBoundingClientRect(), px = (e.clientX - box.left) * W / box.width;
+    const p = view.reduce((a, b) => Math.abs(x(b.t) - px) < Math.abs(x(a.t) - px) ? b : a);
+    cross.setAttribute("x1", x(p.t)); cross.setAttribute("x2", x(p.t)); cross.style.display = "";
+    dot.setAttribute("cx", x(p.t)); dot.setAttribute("cy", y(p.n)); dot.style.display = "";
+    const near = posts.find(q => q.wave && Math.abs(x(q.date) - x(p.t)) < 6);
+    tip.textContent = `${when(p.t)}\nPlayers: ${fmt(p.n)}` + (p.usual ? `\nUsual: ${fmt(p.usual)}` : "") +
+      (near ? `\nBans announced ${when(near.date)}` : "");
+    tip.style.display = "block";
+    const left = x(p.t) * box.width / W;
+    tip.style.left = Math.max(0, left > box.width/2 ? left - tip.offsetWidth - 10 : left + 10) + "px";
+  };
+  svg.addEventListener("pointermove", move);
+  svg.addEventListener("pointerdown", move);
+  svg.addEventListener("pointerleave", () => { tip.style.display = cross.style.display = dot.style.display = "none"; });
+  host.append(svg);
+}
+
+let state = null, rangeDays = 2;
+
+async function load() {
+  try {
+    const response = await fetch("data.json?" + Date.now(), {cache: "no-store"});
+    if (!response.ok) throw new Error(response.status);
+    const data = await response.json();
+    const points = markCrashes(data.samples || []);
+    addUsual(points);
+    state = { points, posts: data.posts || [] };
+    render();
+  } catch (error) {
+    $("updated").textContent = "Could not load data.json. Open this page from your GitHub Pages address, after the first Action run has finished.";
+    if (!state) showVerdictError();
+  }
+}
+
+function showVerdictError() {
+  $("verdict").replaceChildren(el("strong", "No data yet"), el("p", "Nothing to judge until the tracker has run."));
+}
+
+function render() {
+  const now = Date.now() / 1000;
+  const a = analyse(state.points, state.posts, now);
+  $("updated").textContent = a.last
+    ? `Last reading ${when(a.last.t)} (${ago(now - a.last.t)}). Times are in your local time unless marked UTC.`
+    : "No player readings yet.";
+  showVerdict(a, now);
+  showTiles(a, state.points, state.posts, now);
+  drawChart(state.points, state.posts, rangeDays, now);
+  showTables(state.points, state.posts);
+}
+
+$("ranges").addEventListener("click", e => {
+  const button = e.target.closest("button");
+  if (!button) return;
+  rangeDays = +button.dataset.days;
+  $("ranges").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b === button));
+  if (state) drawChart(state.points, state.posts, rangeDays, Date.now() / 1000);
+});
+let resizing;
+addEventListener("resize", () => { clearTimeout(resizing); resizing = setTimeout(() => state && drawChart(state.points, state.posts, rangeDays, Date.now()/1000), 150); });
+load();
+setInterval(load, 5 * 60 * 1000);
+</script>
+</body>
+</html>
